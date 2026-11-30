@@ -647,7 +647,8 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, s)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, e)
         }
-        val selectionSet = runCatching {
+        // TextView 는 이미 같은 범위가 선택돼 있으면 ACTION_SET_SELECTION 에 false 를 준다(드래그 선택이 바로 그 경우).
+        val selectionSet = (node.textSelectionStart == s && node.textSelectionEnd == e) || runCatching {
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
         }.getOrDefault(false)
 
