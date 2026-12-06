@@ -375,7 +375,17 @@ class LangSenseAccessibilityService : AccessibilityService(),
      * 연결해 두는 사용자는 연결 기준이면 늘 활성이라 터치 입력 시 꺼지지 않는다(기존 미작동 원인).
      */
     private fun featuresEnabled(): Boolean =
-        !prefs.excludeTouchKeyboard || !softKeyboardVisible
+        !inBlockedApp && (!prefs.excludeTouchKeyboard || !softKeyboardVisible)
+
+    /** 앞 화면이 "이 앱에서는 끄기" 목록의 앱인지(앱별 끄기, 2026-12). 화면이 바뀔 때만 다시 잰다. */
+    private var inBlockedApp = false
+
+    private fun refreshBlockedApp() {
+        val now = lastScreenPkg in prefs.blockedApps
+        if (now == inBlockedApp) return
+        inBlockedApp = now
+        refreshBadge()
+    }
 
     /**
      * 전환 원인 진단(추가 기능 3)을 지금 기록해야 하는지. 하위 옵션([Prefs.diagnosticPausedByTouchKeyboardExclude],
@@ -790,6 +800,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
             when (event.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                     noteScreenChange(event.packageName?.toString())
+                    refreshBlockedApp()
                     imeDetector.onWindowStateChanged(event)
                     scheduleSoftKeyboardRecheck()
                     retryBadgeIfMissing()
@@ -997,6 +1008,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
                     // 윈도우 추적 플래그를 막 켠 직후엔 시스템이 창 목록을 비동기로 채우므로 한 번 더.
                     scheduleSoftKeyboardRecheck()
                 }
+                Prefs.KEY_BLOCKED_APPS -> refreshBlockedApp()
                 // 감지기 생성/해제 여부만 바뀐다("터치 키보드 제외"와 무관한 독립 옵션).
                 Prefs.KEY_KEYBOARD_CONNECT_NOTIFY -> syncKeyboardDetector()
                 // 전환 원인 진단(추가 기능 3) 토글 — 키 필터 구독 여부만 바뀐다.

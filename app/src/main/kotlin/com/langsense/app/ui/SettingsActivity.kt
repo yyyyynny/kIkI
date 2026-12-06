@@ -31,6 +31,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import com.langsense.app.R
+import com.langsense.app.overlay.FlashOverlayView
 import com.langsense.app.util.ColorMath
 import com.langsense.app.util.ImeLocaleParser
 import com.langsense.app.util.InputStats
@@ -828,6 +829,11 @@ class SettingsActivity : AppCompatActivity() {
                     prefs.flashAutoSwitch = it; markSaved()
                 })
                 addView(descRow(getString(R.string.settings_flash_auto_switch_desc)))
+                addView(LinearLayout(this@SettingsActivity).apply {
+                    listOf(ImeLocaleParser.KO to R.string.settings_lang_ko, ImeLocaleParser.EN to R.string.settings_lang_en).forEach { (lang, res) ->
+                        addView(linkButton(getString(R.string.settings_flash_preview, getString(res))) { previewFlash(lang) })
+                    }
+                })
             })
             c.addView(sectionCard(getString(R.string.settings_languages)).apply {
                 addView(descRow(getString(R.string.settings_languages_desc)))
@@ -972,7 +978,7 @@ class SettingsActivity : AppCompatActivity() {
             R.drawable.ic_grp_keyboard, null,
             summary = {
                 getString(R.string.settings_group_keyboard_summary,
-                    onOff(prefs.excludeTouchKeyboard), onOff(prefs.keyboardConnectNotify))
+                    onOff(prefs.excludeTouchKeyboard), onOff(prefs.keyboardConnectNotify), prefs.blockedApps.size)
             }
         ) { c ->
             c.addView(sectionCard(getString(R.string.settings_exclude_touch_kb)).apply {
@@ -985,6 +991,19 @@ class SettingsActivity : AppCompatActivity() {
                 addView(descRow(getString(R.string.settings_keyboard_connect_notify_desc)))
                 addView(switchRow(getString(R.string.settings_keyboard_connect_notify), prefs.keyboardConnectNotify) {
                     prefs.keyboardConnectNotify = it; markSaved(); refreshRailSummaries()
+                })
+            })
+            c.addView(sectionCard(getString(R.string.settings_blocked_apps)).apply {
+                addView(descRow(getString(R.string.settings_blocked_apps_desc)))
+                val list = statsText()
+                fun show() {
+                    list.text = prefs.blockedApps.map { appLabel(it) }.sorted().joinToString(", ")
+                        .ifEmpty { getString(R.string.settings_blocked_apps_none) }
+                }
+                show()
+                addView(list)
+                addView(linkButton(getString(R.string.settings_blocked_apps_pick)) {
+                    pickBlockedApps { show(); markSaved(); refreshRailSummaries() }
                 })
             })
         },
@@ -1013,20 +1032,10 @@ class SettingsActivity : AppCompatActivity() {
                     prefs.typingSpeedEnabled = it; markSaved()
                 })
                 addView(descRow(getString(R.string.stats_typing_speed_desc)))
-                addView(TextView(this@SettingsActivity).apply {
-                    text = getString(R.string.stats_clear)
-                    textSize = 13f
-                    setTextColor(themeColor(R.attr.uiAccent))
-                    setTypeface(typeface, Typeface.BOLD)
-                    setPadding(0, dp(8), dp(4), dp(4))
-                    isClickable = true
-                    isFocusable = true
-                    background = rippleBoundedBackground()
-                    setOnClickListener {
-                        prefs.clearStats()
-                        refreshStats(); refreshRailSummaries()
-                        toastMsg(getString(R.string.stats_cleared))
-                    }
+                addView(linkButton(getString(R.string.stats_clear)) {
+                    prefs.clearStats()
+                    refreshStats(); refreshRailSummaries()
+                    toastMsg(getString(R.string.stats_cleared))
                 })
             })
             refreshStats()
@@ -1379,6 +1388,8 @@ class SettingsActivity : AppCompatActivity() {
                 "발광, 빛, 글로우, 후광, 선 색, 색, 컬러, 파랑, glow"),
             item(s(R.string.settings_radial_max_radius), path(menu, R.string.settings_radial), GROUP_MENU,
                 "선 길이, 반지름, 구석, 모서리, 메뉴 위치, 엉뚱한 곳, 멀리, 길게, radius"),
+            item(getString(R.string.settings_flash_preview, s(R.string.settings_lang_ko)), path(flash, R.string.settings_flash), GROUP_FLASH,
+                "미리 보기, 미리보기, 시험, 테스트, 재생, 깜박임 확인, preview"),
             item(s(R.string.settings_flash_auto_switch), path(flash, R.string.settings_flash), GROUP_FLASH,
                 "지문, 지문 인식, 생체 인증, 삼성 패스, 잠금 해제, 공유, 공유 창, 화면 전환, 자동 전환, 저절로 바뀜, 깜박임, fingerprint"),
             item(s(R.string.settings_radial_reduce_motion), path(menu, R.string.settings_radial), GROUP_MENU,
@@ -1403,6 +1414,8 @@ class SettingsActivity : AppCompatActivity() {
                 GROUP_KEYBOARD, "터치 키보드, 화면 키보드, 가상 키보드, 소프트 키보드, 제외, 외장 키보드만, 블루투스 키보드만, 끄기"),
             item(s(R.string.settings_keyboard_connect_notify), path(R.string.settings_group_keyboard), GROUP_KEYBOARD,
                 "블루투스, 연결, 끊김, 해제, 알림, 토스트, 배터리, 외장 키보드, bluetooth"),
+            item(s(R.string.settings_blocked_apps), path(R.string.settings_group_keyboard), GROUP_KEYBOARD,
+                "앱별, 특정 앱, 사용 금지, 차단, 제외, 끄기, 게임, 이 앱에서 안 뜨게, 예외 앱, block, exclude app"),
             // ── 전환 원인 진단 ──
             // ── 입력 통계 ──
             item(s(R.string.stats_overview), path(R.string.settings_group_stats), GROUP_STATS,
@@ -1653,6 +1666,49 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** 글자만 있는 강조색 버튼(카드 안 보조 동작). */
+    private fun linkButton(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(themeColor(R.attr.uiAccent))
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, dp(8), dp(16), dp(4))
+        isClickable = true
+        isFocusable = true
+        background = rippleBoundedBackground()
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * 플래시를 이 화면 위에서 한 번 재생한다(설정을 바꾼 뒤 한/영을 직접 바꿔 보지 않아도 되게).
+     * 한계: 실제 플래시는 다른 앱 위 창이라 시스템이 불투명도를 0.8 로 묶어 이 미리 보기보다 조금 옅다 — 확장: 서비스에 재생을 요청.
+     */
+    private fun previewFlash(lang: String) {
+        val root = window.decorView as ViewGroup
+        val v = FlashOverlayView(this)
+        root.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        v.play(prefs.flashColorArgb(lang), ImeLocaleParser.displayName(lang), prefs.flashDurationMs, prefs.flashCount) {
+            root.removeView(v)
+        }
+    }
+
+    /** 런처에 보이는 앱 목록에서 "이 앱에서는 끄기" 앱을 고른다. 목록에 없는(지워진) 앱도 이미 골라 둔 것이면 남긴다. */
+    private fun pickBlockedApps(onDone: () -> Unit) {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val chosen = prefs.blockedApps.toMutableSet()
+        val pkgs = (packageManager.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName } + chosen)
+            .distinct().filter { it != packageName }
+            .map { it to appLabel(it) }.sortedBy { it.second }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.settings_blocked_apps)
+            .setMultiChoiceItems(pkgs.map { it.second }.toTypedArray(), pkgs.map { it.first in chosen }.toBooleanArray()) { _, i, on ->
+                if (on) chosen += pkgs[i].first else chosen -= pkgs[i].first
+            }
+            .setNegativeButton(R.string.settings_color_cancel, null)
+            .setPositiveButton(R.string.settings_color_apply) { _, _ -> prefs.blockedApps = chosen; onDone() }
+            .show()
     }
 
     private fun appLabel(pkg: String): String = runCatching {
