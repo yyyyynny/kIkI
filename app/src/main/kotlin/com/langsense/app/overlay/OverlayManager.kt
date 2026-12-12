@@ -669,6 +669,8 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         return pasted
     }
 
+    fun hideChip() = onMain { removeChip() }
+
     private fun removeChip() {
         chipDismiss?.let { handler.removeCallbacks(it) }
         chipDismiss = null

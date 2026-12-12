@@ -214,6 +214,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
         // 아니므로 재시도 대상이 아니다(다음 이벤트에서 자연 복구).
         guarded("post-init") {
             refreshSoftKeyboardState()
+            refreshBlockedApp() // 끈 앱이 이미 앞에 있는 채로 연결된 경우(창 변화 이벤트가 아직 없다)
             refreshBadge()
             overlay.prewarmQuickMenu()
         }
@@ -381,6 +382,8 @@ class LangSenseAccessibilityService : AccessibilityService(),
     private var inBlockedApp = false
 
     private fun refreshBlockedApp() {
+        // 서비스 연결 직후엔 창 변화 이벤트가 아직 없어 앞 화면을 모른다 — 알게 될 때까지 직접 읽는다(노드 조회 1회).
+        if (lastScreenPkg == null) lastScreenPkg = frontPackage()?.takeIf { isScreenPkg(it) }
         val now = lastScreenPkg in prefs.blockedApps
         if (now == inBlockedApp) return
         inBlockedApp = now
@@ -479,7 +482,9 @@ class LangSenseAccessibilityService : AccessibilityService(),
 
     /** 배지 표시/숨김을 배지 설정과 기능 활성 여부에 따라 일관되게 반영. */
     private fun refreshBadge() {
-        if (prefs.badgeEnabled && featuresEnabled()) overlay.showBadge(currentLang)
+        val on = featuresEnabled()
+        if (!on) overlay.hideChip() // 기능이 꺼지면(끈 앱·터치 키보드) 앞 화면에 남은 "교체?" 칩도 거둔다
+        if (prefs.badgeEnabled && on) overlay.showBadge(currentLang)
         else overlay.hideBadge()
     }
 
@@ -659,6 +664,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
         // 터치 키보드가 떠 있는 동안 진단도 함께 멈춘다([diagnosticActive] 참조).
         if (diagnosticActive()) captureDiagnosticTrigger(front, auto, if (screenChangedAt > 0L) now - screenChangedAt else -1L)
         if (!auto) prefs.recordSwitch() // 입력 통계(꺼져 있으면 아무것도 안 함) — 시스템이 한 전환은 세지 않는다
+        if (lastScreenPkg == null) refreshBlockedApp() // 연결 직후 앞 화면을 못 읽었던 경우의 재확인
         // 터치 키보드 제외 ON + 소프트 키보드 표시 중 → 플래시/배지 모두 비활성(추가 기능 2).
         if (!featuresEnabled()) return
         overlay.updateBadge(lang)
@@ -678,10 +684,12 @@ class LangSenseAccessibilityService : AccessibilityService(),
 
     /** 창 상태 변화마다(노드 조회 없음). 키보드·언어 팝업과 이 앱의 창은 화면 변화로 치지 않는다 — 사용자의 전환에도 뜨기 때문. */
     private fun noteScreenChange(pkg: String?) {
-        if (pkg == null || pkg == packageName || pkg == SYSTEM_UI_PKG || ImeLocaleParser.isPopupPackage(pkg) || pkg == lastScreenPkg) return
+        if (pkg == null || !isScreenPkg(pkg) || pkg == lastScreenPkg) return
         lastScreenPkg = pkg
         screenChangedAt = SystemClock.uptimeMillis()
     }
+
+    private fun isScreenPkg(pkg: String) = pkg != packageName && pkg != SYSTEM_UI_PKG && !ImeLocaleParser.isPopupPackage(pkg)
 
     /** 맨 앞 화면의 앱 패키지(노드 조회 1회). 못 읽으면 null. */
     private fun frontPackage(): String? {
