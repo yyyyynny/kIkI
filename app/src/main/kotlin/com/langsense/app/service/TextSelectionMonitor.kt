@@ -35,6 +35,8 @@ class TextSelectionMonitor(
         // 영어 글을 읽다 단어를 선택할 때 뜨는 오탐이 대부분 여기서 나왔다. 이 앱의 목적은 "내가 친 글"을 고치는 것.
         // 편집 가능 여부는 노드에 이미 담긴 값이라 IPC 가 없다.
         if (!runCatching { node.isEditable }.getOrDefault(false)) return false
+        // 비밀번호 칸·안내 문구는 읽지 않는다(전환 직후 제안과 같은 규칙 — 온보딩 고지 "비밀번호 칸은 읽지 않음").
+        if (runCatching { node.isPassword || node.isShowingHintText }.getOrDefault(true)) return false
         val text: CharSequence = runCatching { node.text }.getOrNull() ?: return false
         if (text.isEmpty()) return false
 

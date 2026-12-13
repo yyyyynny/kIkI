@@ -490,7 +490,7 @@ class SettingsActivity : AppCompatActivity() {
                 // 화면 키보드를 내린다 — 1단 화면에선 키보드가 상세의 절반을 가려 찾아간 줄이 안 보였다.
                 (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
                     ?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
-                showGroup(item.group); revealAnchor(item.anchors)
+                showGroup(item.group); revealAnchor(item.group, item.anchors)
             }
         }
         row.addView(TextView(this).apply {
@@ -550,12 +550,13 @@ class SettingsActivity : AppCompatActivity() {
      * 검색 결과로 들어온 설정 줄을 찾아 보이게 스크롤하고 잠깐 강조한다. [anchors] 는 그 줄에 보이는
      * 문구 후보(앞에서부터 첫 번째로 찾은 것). 못 찾으면 그룹 맨 위에 그대로 둔다.
      */
-    private fun revealAnchor(anchors: List<String>, tries: Int = 0) {
+    private fun revealAnchor(group: String, anchors: List<String>, tries: Int = 0) {
         detailScroll.postDelayed({
+            if (currentGroup != group) return@postDelayed // 그 사이 다른 그룹으로 갔다
             // 1단 화면은 목록이 빠지는 효과가 끝난 뒤에야 상세가 보이고 배치된다 — 그 전엔 줄 위치가 전부 0이라 맨 위로만 갔다.
-            // 한계: 16ms 간격 최대 30번(약 0.5초)만 기다린다 — 확장: 전환 효과가 길어지면 늘릴 것.
-            if ((detailScroll.visibility != View.VISIBLE || detailScroll.alpha < 1f) && tries < 30) {
-                revealAnchor(anchors, tries + 1)
+            // 한계: 16ms 간격 최대 2초(애니메이션 배율 약 3배까지)만 기다리고, 그래도 안 보이면 엉뚱한 곳으로 가지 않고 그만둔다.
+            if (detailScroll.visibility != View.VISIBLE || detailScroll.alpha < 1f) {
+                if (tries < 120) revealAnchor(group, anchors, tries + 1)
                 return@postDelayed
             }
             val target = anchors.firstNotNullOfOrNull { findTextView(detailContainer, it) } ?: return@postDelayed
@@ -1685,9 +1686,12 @@ class SettingsActivity : AppCompatActivity() {
      * 플래시를 이 화면 위에서 한 번 재생한다(설정을 바꾼 뒤 한/영을 직접 바꿔 보지 않아도 되게).
      * 한계: 실제 플래시는 다른 앱 위 창이라 시스템이 불투명도를 0.8 로 묶어 이 미리 보기보다 조금 옅다 — 확장: 서비스에 재생을 요청.
      */
+    private var previewView: FlashOverlayView? = null
+
     private fun previewFlash(lang: String) {
         val root = window.decorView as ViewGroup
-        val v = FlashOverlayView(this)
+        previewView?.let { root.removeView(it) } // 연타하면 앞 재생을 지우고 새로 — 겹쳐 그리지 않게
+        val v = FlashOverlayView(this).also { previewView = it }
         root.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         v.play(prefs.flashColorArgb(lang), ImeLocaleParser.displayName(lang), prefs.flashDurationMs, prefs.flashCount) {
             root.removeView(v)
@@ -1698,9 +1702,11 @@ class SettingsActivity : AppCompatActivity() {
     private fun pickBlockedApps(onDone: () -> Unit) {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val chosen = prefs.blockedApps.toMutableSet()
-        val pkgs = (packageManager.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName } + chosen)
-            .distinct().filter { it != packageName }
-            .map { it to appLabel(it) }.sortedBy { it.second }
+        // 조회 결과에 앱 정보가 들어 있다 — 앱마다 다시 묻지 않고(IPC) 이름을 바로 읽는다. 결과에 없는 골라 둔 앱만 따로 묻는다.
+        val labels = packageManager.queryIntentActivities(launcher, 0)
+            .associate { it.activityInfo.packageName to it.activityInfo.applicationInfo.loadLabel(packageManager).toString() }
+        val pkgs = (labels.keys + chosen).filter { it != packageName }
+            .map { it to (labels[it] ?: appLabel(it)) }.sortedBy { it.second }
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(R.string.settings_blocked_apps)
             .setMultiChoiceItems(pkgs.map { it.second }.toTypedArray(), pkgs.map { it.first in chosen }.toBooleanArray()) { _, i, on ->
@@ -2182,9 +2188,13 @@ class SettingsActivity : AppCompatActivity() {
     private fun typoExceptionEditor(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         val list = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+        var shown: List<String>? = null
         fun rebuild() {
-            list.removeAllViews()
+            // 설정값 하나가 바뀔 때마다 불린다 — 단어 목록이 그대로면 행(최대 200개)을 다시 만들지 않는다.
             val words = prefs.typoExceptionWords.sorted()
+            if (words == shown) return
+            shown = words
+            list.removeAllViews()
             if (words.isEmpty()) {
                 list.addView(TextView(this@SettingsActivity).apply {
                     text = getString(R.string.settings_replace_exceptions_empty)
