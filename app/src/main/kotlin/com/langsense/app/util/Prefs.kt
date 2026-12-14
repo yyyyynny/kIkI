@@ -258,12 +258,13 @@ class Prefs(context: Context) {
         sp.edit().putString(KEY_STATS_DAYS, InputStats.encodeDays(InputStats.addToDay(statsDays, today(), switches = 1))).apply()
     }
 
-    fun recordChipOutcome(original: String, converted: String, outcome: InputStats.Outcome) {
+    /** @param auto 한/영 전환 직후 자동 제안의 결과인가(그만 묻기는 이것의 무시만 센다). */
+    fun recordChipOutcome(original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) {
         if (!statsEnabled) return
         val day = today()
         sp.edit()
             .putString(KEY_STATS_DAYS, InputStats.encodeDays(InputStats.addToDay(statsDays, day, outcome = outcome)))
-            .putString(KEY_STATS_WORDS, InputStats.encodeWords(InputStats.recordWord(statsWords, original, converted, outcome, day)))
+            .putString(KEY_STATS_WORDS, InputStats.encodeWords(InputStats.recordWord(statsWords, original, converted, outcome, day, auto)))
             .apply()
     }
 

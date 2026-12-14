@@ -30,6 +30,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import com.langsense.app.R
 import com.langsense.app.overlay.FlashOverlayView
 import com.langsense.app.util.ColorMath
@@ -550,16 +551,12 @@ class SettingsActivity : AppCompatActivity() {
      * 검색 결과로 들어온 설정 줄을 찾아 보이게 스크롤하고 잠깐 강조한다. [anchors] 는 그 줄에 보이는
      * 문구 후보(앞에서부터 첫 번째로 찾은 것). 못 찾으면 그룹 맨 위에 그대로 둔다.
      */
-    private fun revealAnchor(group: String, anchors: List<String>, tries: Int = 0) {
-        detailScroll.postDelayed({
-            if (currentGroup != group) return@postDelayed // 그 사이 다른 그룹으로 갔다
-            // 1단 화면은 목록이 빠지는 효과가 끝난 뒤에야 상세가 보이고 배치된다 — 그 전엔 줄 위치가 전부 0이라 맨 위로만 갔다.
-            // 한계: 16ms 간격 최대 2초(애니메이션 배율 약 3배까지)만 기다리고, 그래도 안 보이면 엉뚱한 곳으로 가지 않고 그만둔다.
-            if (detailScroll.visibility != View.VISIBLE || detailScroll.alpha < 1f) {
-                if (tries < 120) revealAnchor(group, anchors, tries + 1)
-                return@postDelayed
-            }
-            val target = anchors.firstNotNullOfOrNull { findTextView(detailContainer, it) } ?: return@postDelayed
+    private fun revealAnchor(group: String, anchors: List<String>) {
+        // 방금 새로 그린 상세가 실제로 배치되는 순간 한 번 — 1단은 목록이 빠지는 효과가 끝나 상세가 보여야 배치되므로,
+        // 효과 길이·애니메이션 배율과 무관하게 줄 위치가 확정된 뒤에 스크롤한다(시간을 재며 기다리지 않는다).
+        detailContainer.doOnLayout {
+            if (currentGroup != group) return@doOnLayout // 그 사이 다른 그룹으로 갔다
+            val target = anchors.firstNotNullOfOrNull { findTextView(detailContainer, it) } ?: return@doOnLayout
             // 라벨 자체보다 그 설정 줄(라벨의 부모 줄)을 강조해야 스위치·슬라이더까지 한눈에 들어온다.
             val row = (target.parent as? View)?.takeIf { it !== detailContainer } ?: target
             var y = 0
@@ -584,7 +581,7 @@ class SettingsActivity : AppCompatActivity() {
                 })
                 start()
             }
-        }, if (tries == 0) 0L else 16L)
+        }
     }
 
     /** [root] 아래에서 글자가 정확히 [text] 인 첫 TextView(보이는 것만). */

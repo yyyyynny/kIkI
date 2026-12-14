@@ -471,8 +471,8 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         selEnd: Int,
         converted: String,
         timeoutMs: Long = CHIP_TIMEOUT_MS,
-        /** true = 한/영 전환 직후 자동 제안 — 시간 만료를 "무시"로 센다(드래그 선택은 세지 않음). */
-        exactRange: Boolean = false,
+        /** true = 한/영 전환 직후 자동 제안 — 그 무시만 그만 묻기에 쓴다(드래그 선택은 통계에만). */
+        autoSuggest: Boolean = false,
     ) = onMain {
         if (released) { node.recycle(); return@onMain }
         // 드래그로 선택을 넓히는 동안 selection-changed 가 연발하는데, 매번 칩을 재생성하면
@@ -492,13 +492,13 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
             converted,
             onTap = {
                 if (applyReplacement(node, fullText, selStart, selEnd, converted)) {
-                    chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.ACCEPTED)
+                    chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.ACCEPTED, autoSuggest)
                 }
                 removeChip()
             },
             onLongPress = {
                 addSelectionAsTypoException(original)
-                chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.EXCEPTED)
+                chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.EXCEPTED, autoSuggest)
                 removeChip()
             },
         )
@@ -525,9 +525,9 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         lastChipSelEnd = selEnd
 
         chipDismiss = Runnable {
-            // "무시"는 전환 직후 자동 제안만 센다 — 드래그 선택(복사하려고 고른 것 등)의 시간 만료까지 세면 그만 묻기가
-            // 자동 제안을 엉뚱하게 꺼 버렸다.
-            if (exactRange) chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.IGNORED)
+            // 통계에는 둘 다 세고, 그만 묻기는 자동 제안의 무시만 쓴다 — 드래그 선택(복사하려고 고른 것 등)까지 쓰면 자동
+            // 제안을 엉뚱하게 꺼 버렸다.
+            chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.IGNORED, autoSuggest)
             chipDismiss = null
             view.isEnabled = false      // 흐려지는 동안 눌려 "무시"와 "교체"가 둘 다 세지지 않게
             lastChipConverted = null    // 같은 선택이 다시 오면 흐려지는 칩을 재사용하지 말고 새로 띄운다
@@ -537,9 +537,9 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
     }
 
     /** "교체?" 칩의 결과(교체 / 무시 / 예외)를 받는 쪽 — 서비스가 입력 통계에 넣는다(2026-10). */
-    private var chipOutcomeListener: ((original: String, converted: String, outcome: InputStats.Outcome) -> Unit)? = null
+    private var chipOutcomeListener: ((original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) -> Unit)? = null
 
-    fun setChipOutcomeListener(listener: (original: String, converted: String, outcome: InputStats.Outcome) -> Unit) {
+    fun setChipOutcomeListener(listener: (original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) -> Unit) {
         chipOutcomeListener = listener
     }
 
