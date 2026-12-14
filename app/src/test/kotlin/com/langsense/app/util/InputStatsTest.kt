@@ -78,13 +78,18 @@ class InputStatsTest {
         assertFalse(w.any { it.original == "w0" })
     }
 
-    /** 3번 무시 + 교체 0번이면 그만 묻고, 한 번이라도 교체했으면 계속 묻는다. */
+    /** 자동 제안 3번 무시 + 교체 0번이면 그만 묻고, 한 번이라도 교체했으면 계속 묻는다. 드래그 무시는 통계에만 센다. */
     @Test
     fun suppress_afterIgnoredWithoutAccept() {
         var w = emptyList<InputStats.Word>()
-        repeat(InputStats.SUPPRESS_AFTER_IGNORED - 1) { w = InputStats.recordWord(w, "soso", "내내", Outcome.IGNORED, 1) }
+        repeat(5) { w = InputStats.recordWord(w, "soso", "내내", Outcome.IGNORED, 1) } // 드래그
+        assertEquals(5, w.single().ignored)
+        repeat(InputStats.SUPPRESS_AFTER_IGNORED - 1) { w = InputStats.recordWord(w, "soso", "내내", Outcome.IGNORED, 1, auto = true) }
         assertFalse(InputStats.shouldSuppress(w, "soso"))
-        w = InputStats.recordWord(w, "soso", "내내", Outcome.IGNORED, 1)
+        // 칸을 나누기 전 기록(6칸)의 무시는 출처를 몰라 그만 묻기에 안 쓴다
+        assertFalse(InputStats.shouldSuppress(InputStats.decodeWords("soso	내내	0	9	0	1"), "soso"))
+        assertEquals(w.single().autoIgnored, InputStats.decodeWords(InputStats.encodeWords(w)).single().autoIgnored)
+        w = InputStats.recordWord(w, "soso", "내내", Outcome.IGNORED, 1, auto = true)
         assertTrue(InputStats.shouldSuppress(w, "SOSO"))
         w = InputStats.recordWord(w, "soso", "내내", Outcome.ACCEPTED, 2)
         assertFalse(InputStats.shouldSuppress(w, "soso"))

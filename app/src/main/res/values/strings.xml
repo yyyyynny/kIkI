@@ -198,8 +198,13 @@
     <string name="settings_group_nofocus">입력 경고</string>
     <string name="settings_group_nofocus_desc">입력칸을 고르지 않은 채 키보드를 치면 글자가 어디에도 안 들어갑니다. 그때 화면에 경고를 띄웁니다.</string>
     <string name="settings_group_keyboard">키보드</string>
-    <string name="settings_group_keyboard_desc">외장 키보드를 쓸 때와 화면 터치 키보드를 쓸 때를 구분합니다. 아래 두 설정은 서로 독립입니다.</string>
-    <string name="settings_group_keyboard_summary">터치 제외 %1$s · 연결 알림 %2$s</string>
+    <string name="settings_group_keyboard_desc">외장 키보드와 화면 터치 키보드를 구분하고, kIkI 를 끌 앱을 고릅니다. 아래 설정은 서로 독립입니다.</string>
+    <string name="settings_group_keyboard_summary">터치 제외 %1$s · 연결 알림 %2$s · 끈 앱 %3$d개</string>
+    <string name="settings_blocked_apps">이 앱에서는 끄기</string>
+    <string name="settings_blocked_apps_desc">고른 앱을 쓰는 동안에는 플래시·배지·입력 경고·교체 제안을 모두 끕니다. 다른 앱으로 가면 다시 켜집니다. 전환 원인 진단과 입력 통계는 그대로 기록합니다.</string>
+    <string name="settings_blocked_apps_pick">앱 고르기</string>
+    <string name="settings_blocked_apps_none">고른 앱 없음</string>
+    <string name="settings_flash_preview">%s 미리 보기</string>
     <string name="settings_group_stats">입력 통계</string>
     <string name="settings_group_stats_desc">한/영 전환과 한영타를 얼마나 자주 겪는지, 자주 나온 한영타가 무엇인지 보여줍니다. 기록은 이 기기에만 남아요.</string>
     <string name="stats_rail_summary">오늘 교체 %1$d회</string>

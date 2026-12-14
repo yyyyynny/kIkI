@@ -181,7 +181,8 @@ class LangSenseAccessibilityService : AccessibilityService(),
                 verifyProbe = freshFocusProbe,
                 scheduleVerify = scheduleVerify,
                 recheckRecentEditableActivity = recheckRecentEditableActivity,
-                onWarn = { overlay.showNoFocusWarning(getString(R.string.overlay_no_focus)) }
+                // 400ms 지연 검증 사이 끈 앱으로 넘어갔을 수 있어 띄우는 순간 다시 본다.
+                onWarn = { if (featuresEnabled()) overlay.showNoFocusWarning(getString(R.string.overlay_no_focus)) }
             )
             selectionMonitor = TextSelectionMonitor(
                 confidencePercentProvider = { prefs.replaceConfidence },
@@ -192,7 +193,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
             overlay.setQuickMenuItems(buildQuickMenuItems())
             overlay.setBadgeTapHandler(::handleBadgeTap)
             overlay.setBadgeLongPressHandler(::handleBadgeLongPress)
-            overlay.setChipOutcomeListener { original, converted, outcome -> prefs.recordChipOutcome(original, converted, outcome) }
+            overlay.setChipOutcomeListener { original, converted, outcome, auto -> prefs.recordChipOutcome(original, converted, outcome, auto) }
             typingSpeedOn = prefs.typingSpeedEnabled
             syncKeyEvalThread()
             syncKeyboardDetector()
@@ -214,6 +215,8 @@ class LangSenseAccessibilityService : AccessibilityService(),
         // 아니므로 재시도 대상이 아니다(다음 이벤트에서 자연 복구).
         guarded("post-init") {
             refreshSoftKeyboardState()
+            blockedApps = prefs.blockedApps
+            refreshBlockedApp() // 끈 앱이 이미 앞에 있는 채로 연결된 경우(창 변화 이벤트가 아직 없다)
             refreshBadge()
             overlay.prewarmQuickMenu()
         }
@@ -248,6 +251,10 @@ class LangSenseAccessibilityService : AccessibilityService(),
         lastFocusProbeAt = 0L
         lastFocusProbeResult = false
         diagKeyWriteIndex = 0
+        lastScreenPkg = null // 끊긴 사이 앱이 바뀌었을 수 있다 — 다시 연결되면 앞 화면을 새로 읽는다
+        screenChangedAt = 0L
+        inBlockedApp = false
+        ownUiFront = false
     }
 
     /**
@@ -271,7 +278,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
      * 집합이고 `can*` 능력만 고정하며, 실제 구독은 여기서 결정한다.
      *
      * - `TYPE_WINDOW_STATE_CHANGED`: 언어 전환 감지의 백스톱/삼성 팝업 — 항상.
-     * - `TYPE_WINDOWS_CHANGED` + `FLAG_RETRIEVE_INTERACTIVE_WINDOWS`: 터치 키보드 제외 ON 일 때만
+     * - `TYPE_WINDOWS_CHANGED` + `FLAG_RETRIEVE_INTERACTIVE_WINDOWS`: 터치 키보드 제외 ON 이거나 끈 앱이 있을 때만
      *   (이 이벤트는 시스템 전역의 창 생성/소멸마다 와서 초당 수십 건이다).
      * - `TYPE_VIEW_TEXT_SELECTION_CHANGED`: 한영타 교체 또는 포커스 경고(입력 실착 근거) ON 일 때.
      * - `TYPE_VIEW_TEXT_CHANGED` + `FLAG_REQUEST_FILTER_KEY_EVENTS`(+윈도우 순회 플래그): 포커스 경고
@@ -285,9 +292,10 @@ class LangSenseAccessibilityService : AccessibilityService(),
         val replace = prefs.replaceEnabled
         val excl = prefs.excludeTouchKeyboard
         val diag = prefs.diagnosticKeyLoggingEnabled
+        val block = prefs.blockedApps.isNotEmpty() // 분할 화면에서 누르는 쪽이 바뀌는 것도 봐야 한다
 
         var types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        if (excl) types = types or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        if (excl || block) types = types or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         if (replace || noFocus) types = types or AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         // 타수 측정: 터치 키보드 입력은 물리 키 이벤트가 아니라 글자 변경 이벤트로만 보인다(2026-10).
         if (noFocus || prefs.typingSpeedEnabled) types = types or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
@@ -296,7 +304,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
             AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         var flags = info.flags and managed.inv() // 시스템이 붙인 다른 비트는 보존
         // 진단: 전환 순간 터치 키보드가 떠 있었는지 보려면 창 목록이 필요하다(TYPE_WINDOWS_CHANGED 구독은 안 함)
-        if (noFocus || excl || diag) flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        if (noFocus || excl || diag || block) flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         if (noFocus || diag || prefs.typingSpeedEnabled) flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
 
         if (info.eventTypes == types && info.flags == flags &&
@@ -375,7 +383,32 @@ class LangSenseAccessibilityService : AccessibilityService(),
      * 연결해 두는 사용자는 연결 기준이면 늘 활성이라 터치 입력 시 꺼지지 않는다(기존 미작동 원인).
      */
     private fun featuresEnabled(): Boolean =
-        !prefs.excludeTouchKeyboard || !softKeyboardVisible
+        !inBlockedApp && (!prefs.excludeTouchKeyboard || !softKeyboardVisible)
+
+    /** 앞 화면이 "이 앱에서는 끄기" 목록의 앱인지(앱별 끄기, 2026-12). 화면이 바뀔 때만 다시 잰다. 키 평가 스레드도 읽는다. */
+    @Volatile private var inBlockedApp = false
+
+    /** kIkI 자기 화면(설정·온보딩)이 앞인가 — 끈 앱에서 곧장 설정으로 와도 배지가 보이게. 다른 앱 화면이 오면 풀린다. */
+    private var ownUiFront = false
+
+    /** 끄기 목록 사본 — 창 이벤트마다 설정에서 집합을 복사하지 않게 초기화·설정 변경 때만 읽는다. */
+    private var blockedApps: Set<String> = emptySet()
+
+    /**
+     * @param front 방금 알게 된 앞 화면(창 상태 변화·한/영 전환·분할 화면에서 누르는 쪽이 바뀔 때). kIkI 자기 화면이면
+     * [ownUiFront] — 키보드 팝업·시스템 UI 는 앞 화면을 바꾸지 않는다.
+     */
+    private fun refreshBlockedApp(front: String? = null) {
+        if (front == packageName) ownUiFront = true else if (front != null && isScreenPkg(front)) ownUiFront = false
+        if (blockedApps.isEmpty() && !inBlockedApp) return // 목록이 비면 앞 화면을 읽을 필요도 없다
+        val pkg = front?.takeIf { isScreenPkg(it) }
+            // 서비스 연결 직후엔 창 변화 이벤트가 아직 없어 앞 화면을 모른다 — 알게 될 때까지 직접 읽는다(노드 조회 1회).
+            ?: lastScreenPkg ?: frontPackage()?.takeIf { isScreenPkg(it) }?.also { lastScreenPkg = it }
+        val now = !ownUiFront && pkg in blockedApps
+        if (now == inBlockedApp) return
+        inBlockedApp = now
+        refreshBadge()
+    }
 
     /**
      * 전환 원인 진단(추가 기능 3)을 지금 기록해야 하는지. 하위 옵션([Prefs.diagnosticPausedByTouchKeyboardExclude],
@@ -469,7 +502,9 @@ class LangSenseAccessibilityService : AccessibilityService(),
 
     /** 배지 표시/숨김을 배지 설정과 기능 활성 여부에 따라 일관되게 반영. */
     private fun refreshBadge() {
-        if (prefs.badgeEnabled && featuresEnabled()) overlay.showBadge(currentLang)
+        val on = featuresEnabled()
+        if (!on) overlay.hideChip() // 기능이 꺼지면(끈 앱·터치 키보드) 앞 화면에 남은 "교체?" 칩도 거둔다
+        if (prefs.badgeEnabled && on) overlay.showBadge(currentLang)
         else overlay.hideBadge()
     }
 
@@ -649,6 +684,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
         // 터치 키보드가 떠 있는 동안 진단도 함께 멈춘다([diagnosticActive] 참조).
         if (diagnosticActive()) captureDiagnosticTrigger(front, auto, if (screenChangedAt > 0L) now - screenChangedAt else -1L)
         if (!auto) prefs.recordSwitch() // 입력 통계(꺼져 있으면 아무것도 안 함) — 시스템이 한 전환은 세지 않는다
+        refreshBlockedApp(front) // 이미 읽은 앞 화면으로 다시 맞춘다(노드 조회 추가 없음)
         // 터치 키보드 제외 ON + 소프트 키보드 표시 중 → 플래시/배지 모두 비활성(추가 기능 2).
         if (!featuresEnabled()) return
         overlay.updateBadge(lang)
@@ -668,10 +704,12 @@ class LangSenseAccessibilityService : AccessibilityService(),
 
     /** 창 상태 변화마다(노드 조회 없음). 키보드·언어 팝업과 이 앱의 창은 화면 변화로 치지 않는다 — 사용자의 전환에도 뜨기 때문. */
     private fun noteScreenChange(pkg: String?) {
-        if (pkg == null || pkg == packageName || pkg == SYSTEM_UI_PKG || ImeLocaleParser.isPopupPackage(pkg) || pkg == lastScreenPkg) return
+        if (pkg == null || !isScreenPkg(pkg) || pkg == lastScreenPkg) return
         lastScreenPkg = pkg
         screenChangedAt = SystemClock.uptimeMillis()
     }
+
+    private fun isScreenPkg(pkg: String) = pkg != packageName && pkg != SYSTEM_UI_PKG && !ImeLocaleParser.isPopupPackage(pkg)
 
     /** 맨 앞 화면의 앱 패키지(노드 조회 1회). 못 읽으면 null. */
     private fun frontPackage(): String? {
@@ -710,7 +748,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
             if (prefs.isSuggestionSuppressed(text.subSequence(suggestion.start, suggestion.end).toString())) return
             overlay.showReplaceChip(
                 node, text.toString(), suggestion.start, suggestion.end, suggestion.converted,
-                timeoutMs = OverlayManager.SWITCH_CHIP_TIMEOUT_MS, exactRange = true,
+                timeoutMs = OverlayManager.SWITCH_CHIP_TIMEOUT_MS, autoSuggest = true,
             )
             transferred = true
         } finally {
@@ -789,13 +827,23 @@ class LangSenseAccessibilityService : AccessibilityService(),
         guarded("onAccessibilityEvent") {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                    noteScreenChange(event.packageName?.toString())
+                    val pkg = event.packageName?.toString()
+                    noteScreenChange(pkg)
+                    // 이 앱의 오버레이 창(배지·플래시·칩)은 앞 화면이 아니다 — 설정·온보딩 화면만 넘긴다.
+                    refreshBlockedApp(pkg.takeUnless { it == packageName && event.className?.startsWith("$packageName.ui.") != true })
                     imeDetector.onWindowStateChanged(event)
                     scheduleSoftKeyboardRecheck()
                     retryBadgeIfMissing()
                 }
                 // 소프트 키보드(IME) 창의 등장/소멸은 주로 이 이벤트로 온다(옵션 ON 일 때만 구독).
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> scheduleSoftKeyboardRecheck()
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                    scheduleSoftKeyboardRecheck()
+                    // 분할 화면·창 모드: 다른 쪽 앱을 누르면 앞 앱이 바뀌어도 창 상태 변화 이벤트가 없다 — 누르는 창이 바뀔
+                    // 때만(같은 쪽을 계속 누를 땐 안 옴) 앞 화면을 읽어 다시 맞춘다(노드 조회 1회).
+                    if (blockedApps.isNotEmpty() && event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ACTIVE != 0) {
+                        frontPackage()?.let { if (isScreenPkg(it)) lastScreenPkg = it; refreshBlockedApp(it) }
+                    }
+                }
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> onSelectionChanged(event)
                 // 글자가 실제 편집칸에 들어갔다는 가장 직접적인 신호(포커스 경고 오발동 방지용).
                 AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
@@ -845,7 +893,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
      * 비편집 TextView 스트림에서도 IPC 가 300ms 당 1회로 상한된다.
      */
     private fun shouldCheckEditable(now: Long): Boolean {
-        if (!prefs.noFocusEnabled) return false
+        if (!prefs.noFocusEnabled || !featuresEnabled()) return false // 경고가 꺼진 동안(끈 앱·터치 키보드)엔 노드를 안 본다
         if (now - lastEditCheckAt < EDIT_RECHECK_MS) return false
         lastEditCheckAt = now
         return true
@@ -997,6 +1045,7 @@ class LangSenseAccessibilityService : AccessibilityService(),
                     // 윈도우 추적 플래그를 막 켠 직후엔 시스템이 창 목록을 비동기로 채우므로 한 번 더.
                     scheduleSoftKeyboardRecheck()
                 }
+                Prefs.KEY_BLOCKED_APPS -> { blockedApps = prefs.blockedApps; syncServiceInfo(); refreshBlockedApp() }
                 // 감지기 생성/해제 여부만 바뀐다("터치 키보드 제외"와 무관한 독립 옵션).
                 Prefs.KEY_KEYBOARD_CONNECT_NOTIFY -> syncKeyboardDetector()
                 // 전환 원인 진단(추가 기능 3) 토글 — 키 필터 구독 여부만 바뀐다.

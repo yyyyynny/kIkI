@@ -471,8 +471,8 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         selEnd: Int,
         converted: String,
         timeoutMs: Long = CHIP_TIMEOUT_MS,
-        /** true 면 원래 자리에 원문이 그대로 있을 때만 바꾼다(한/영 전환 직후 제안 — 문서 안 다른 곳의 같은 글자를 바꾸지 않게). */
-        exactRange: Boolean = false,
+        /** true = 한/영 전환 직후 자동 제안 — 그 무시만 그만 묻기에 쓴다(드래그 선택은 통계에만). */
+        autoSuggest: Boolean = false,
     ) = onMain {
         if (released) { node.recycle(); return@onMain }
         // 드래그로 선택을 넓히는 동안 selection-changed 가 연발하는데, 매번 칩을 재생성하면
@@ -491,13 +491,14 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         view.bind(
             converted,
             onTap = {
-                applyReplacement(node, fullText, selStart, selEnd, converted, exactRange)
-                chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.ACCEPTED)
+                if (applyReplacement(node, fullText, selStart, selEnd, converted)) {
+                    chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.ACCEPTED, autoSuggest)
+                }
                 removeChip()
             },
             onLongPress = {
                 addSelectionAsTypoException(original)
-                chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.EXCEPTED)
+                chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.EXCEPTED, autoSuggest)
                 removeChip()
             },
         )
@@ -524,9 +525,9 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         lastChipSelEnd = selEnd
 
         chipDismiss = Runnable {
-            // "무시"는 전환 직후 자동 제안만 센다 — 드래그 선택(복사하려고 고른 것 등)의 시간 만료까지 세면 그만 묻기가
-            // 자동 제안을 엉뚱하게 꺼 버렸다.
-            if (exactRange) chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.IGNORED)
+            // 통계에는 둘 다 세고, 그만 묻기는 자동 제안의 무시만 쓴다 — 드래그 선택(복사하려고 고른 것 등)까지 쓰면 자동
+            // 제안을 엉뚱하게 꺼 버렸다.
+            chipOutcomeListener?.invoke(original, converted, InputStats.Outcome.IGNORED, autoSuggest)
             chipDismiss = null
             view.isEnabled = false      // 흐려지는 동안 눌려 "무시"와 "교체"가 둘 다 세지지 않게
             lastChipConverted = null    // 같은 선택이 다시 오면 흐려지는 칩을 재사용하지 말고 새로 띄운다
@@ -536,9 +537,9 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
     }
 
     /** "교체?" 칩의 결과(교체 / 무시 / 예외)를 받는 쪽 — 서비스가 입력 통계에 넣는다(2026-10). */
-    private var chipOutcomeListener: ((original: String, converted: String, outcome: InputStats.Outcome) -> Unit)? = null
+    private var chipOutcomeListener: ((original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) -> Unit)? = null
 
-    fun setChipOutcomeListener(listener: (original: String, converted: String, outcome: InputStats.Outcome) -> Unit) {
+    fun setChipOutcomeListener(listener: (original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) -> Unit) {
         chipOutcomeListener = listener
     }
 
@@ -567,8 +568,7 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         selStart: Int,
         selEnd: Int,
         converted: String,
-        exactRange: Boolean = false,
-    ) {
+    ): Boolean {
         val s = selStart.coerceIn(0, fullText.length)
         val e = selEnd.coerceIn(s, fullText.length)
         val original = fullText.substring(s, e)
@@ -576,47 +576,37 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         // ⚠️ node 는 이벤트 시점의 스냅샷이라 refresh() 없이 읽으면 칩이 떠 있던 최대 2초 사이
         // 사용자가 친 글자가 안 보이고, ACTION_SET_TEXT 가 옛 전체 텍스트로 덮어써 그 글자를 지운다.
         // refresh 실패(창·뷰가 사라짐)나 빈 텍스트면 엉뚱하게 덮어쓰지 않도록 교체를 포기한다.
-        if (!runCatching { node.refresh() }.getOrDefault(false)) return
-        val liveText = runCatching { node.text?.toString() }.getOrNull() ?: return
-        val (es, ee) = (if (exactRange) exactReplaceRange(liveText, s, e, original) else resolveReplaceRange(liveText, s, e, original)) ?: return
-        val newText = liveText.substring(0, es) + converted + liveText.substring(ee)
+        if (!runCatching { node.refresh() }.getOrDefault(false)) return false
+        val liveText = runCatching { node.text?.toString() }.getOrNull() ?: return false
+        // 원래 자리에 원문이 그대로 있을 때만 바꾼다. 지웠거나 앞쪽을 고쳤으면 포기한다 — 문서에서 같은 글자를 다시 찾으면
+        // 한 글자 선택(`행`)에선 앞쪽의 다른 `행`을 바꿨다.
+        if (e > liveText.length || liveText.substring(s, e) != original) return false
+        // 글자 수 제한이 찬 칸에서 길어지는 교체(`행`→`god`)는 칸의 길이 필터가 문서 끝 글자를 잘라 낸다.
+        val max = runCatching { node.maxTextLength }.getOrDefault(-1)
+        if (max > 0 && liveText.length - (e - s) + converted.length > max) return false
 
         // 교체 전 실제 커서. 칩이 떠 있는 동안 사용자가 교체 범위 뒤에 더 쳤으면(한/영 전환 직후 제안) 그 커서를 길이 차만큼
         // 옮겨 지킨다 — 교체 자리 뒤로 되돌리면 이어 치던 위치를 잃는다.
         val liveCaret = runCatching { node.textSelectionEnd }.getOrDefault(-1)
         // TextView 는 접근성 노드에 앞 10만 자(TextUtils PARCEL_SAFE_TEXT_LENGTH)만 넘긴다. 잘린 글로 칸 전체를
         // 덮어쓰면 그 뒤 글이 지워지므로, 그 길이에 닿았으면 교체 범위만 붙여넣는다.
-        val replaced = (liveText.length < ACCESSIBILITY_TEXT_LIMIT && trySetText(node, newText)) ||
-            pasteFallback(node, converted, es, ee)
+        // 상한 경계에 이모지(두 글자 단위)가 걸리면 99,999 자에서 잘리므로 1 을 더 뺀다.
+        val replaced = (liveText.length < ACCESSIBILITY_TEXT_LIMIT - 1 &&
+            trySetText(node, liveText.substring(0, s) + converted + liveText.substring(e))) ||
+            pasteFallback(node, converted, s, e)
         if (replaced) {
             // ACTION_SET_TEXT 는 커서를 문서 끝으로, 붙여넣기는 교체 자리 뒤로 옮긴다. 이어 치던 자리(있으면)나 교체 자리
             // 뒤로 되돌려 사용자가 이어서 타이핑할 수 있게 한다(지원하지 않는 에디터도 있으므로 best-effort).
-            val caret = if (liveCaret > ee && liveCaret <= liveText.length) liveCaret + converted.length - (ee - es)
-            else es + converted.length
+            val caret = if (liveCaret > e && liveCaret <= liveText.length) liveCaret + converted.length - (e - s)
+            else s + converted.length
             val caretArgs = Bundle().apply {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, caret)
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret)
             }
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, caretArgs) }
         }
+        return replaced
     }
-
-    /**
-     * "교체?" 칩이 떠 있는 최대 2초 동안 사용자가 앞쪽 텍스트를 편집하면 (s..e) 오프셋이 실제 대상과
-     * 어긋난다. 그 자리에 원래 선택했던 문자열([original])이 그대로 있을 때만 그 위치를 신뢰하고,
-     * 아니면 문서 안에서 같은 문자열을 다시 찾는다(첫 매치). 그마저 못 찾으면 엉뚱한 곳을 덮어쓰지
-     * 않도록 교체를 포기한다(null).
-     */
-    private fun resolveReplaceRange(liveText: String, s: Int, e: Int, original: String): Pair<Int, Int>? {
-        if (e <= liveText.length && liveText.substring(s, e) == original) return s to e
-        val idx = liveText.indexOf(original)
-        if (idx < 0) return null
-        return idx to (idx + original.length)
-    }
-
-    /** 원래 자리에 원문이 그대로 있을 때만(한/영 전환 직후 제안). 지웠거나 고쳤으면 교체하지 않는다(null). */
-    private fun exactReplaceRange(liveText: String, s: Int, e: Int, original: String): Pair<Int, Int>? =
-        if (e <= liveText.length && liveText.substring(s, e) == original) s to e else null
 
     /** 1차: ACTION_SET_TEXT. editable 이 아니거나 false 반환 시 실패로 간주. */
     private fun trySetText(node: AccessibilityNodeInfo, newText: String): Boolean {
@@ -639,10 +629,14 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
      */
     private fun pasteFallback(node: AccessibilityNodeInfo, converted: String, s: Int, e: Int): Boolean {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        runCatching { cm?.setPrimaryClip(ClipData.newPlainText("langsense", converted)) }
+        // 클립보드에 못 넣었으면 붙여넣기가 예전 클립보드 내용을 넣는다 — 중단.
+        if (cm == null || runCatching { cm.setPrimaryClip(ClipData.newPlainText("langsense", converted)) }.isFailure) return false
 
-        // 포커스 확보 → 교체 대상 영역 선택 → 붙여넣기
-        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        // 포커스 확보 → 교체 대상 영역 선택 → 붙여넣기. 포커스를 새로 줬으면 칸이 전체 선택 등으로 선택을 바꿨을 수 있어
+        // 노드를 다시 읽는다(아래 "이미 같은 범위" 판정이 옛 선택을 믿지 않게).
+        if (!runCatching { node.isFocused }.getOrDefault(false)) {
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS); node.refresh() }
+        }
         val selArgs = Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, s)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, e)
@@ -668,6 +662,8 @@ class OverlayManager(private val context: Context, private val prefs: Prefs) {
         }
         return pasted
     }
+
+    fun hideChip() = onMain { removeChip() }
 
     private fun removeChip() {
         chipDismiss?.let { handler.removeCallbacks(it) }

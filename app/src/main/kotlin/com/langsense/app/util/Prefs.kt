@@ -161,6 +161,11 @@ class Prefs(context: Context) {
         if (word in cur) typoExceptionWords = cur - word
     }
 
+    /** 앱별 끄기(2026-12): 이 패키지가 앞 화면이면 배지·플래시·경고·교체를 끈다(진단·통계는 그대로). */
+    var blockedApps: Set<String>
+        get() = sp.getStringSet(KEY_BLOCKED_APPS, emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet(KEY_BLOCKED_APPS, v).apply()
+
     // ---- 추가 기능 2: 터치 키보드 제외 ----
     /**
      * ON 이면 외장(하드웨어) 키보드가 연결돼 있을 때만 기능이 동작하고, 소프트(터치) 키보드만
@@ -253,12 +258,13 @@ class Prefs(context: Context) {
         sp.edit().putString(KEY_STATS_DAYS, InputStats.encodeDays(InputStats.addToDay(statsDays, today(), switches = 1))).apply()
     }
 
-    fun recordChipOutcome(original: String, converted: String, outcome: InputStats.Outcome) {
+    /** @param auto 한/영 전환 직후 자동 제안의 결과인가(그만 묻기는 이것의 무시만 센다). */
+    fun recordChipOutcome(original: String, converted: String, outcome: InputStats.Outcome, auto: Boolean) {
         if (!statsEnabled) return
         val day = today()
         sp.edit()
             .putString(KEY_STATS_DAYS, InputStats.encodeDays(InputStats.addToDay(statsDays, day, outcome = outcome)))
-            .putString(KEY_STATS_WORDS, InputStats.encodeWords(InputStats.recordWord(statsWords, original, converted, outcome, day)))
+            .putString(KEY_STATS_WORDS, InputStats.encodeWords(InputStats.recordWord(statsWords, original, converted, outcome, day, auto)))
             .apply()
     }
 
@@ -548,6 +554,7 @@ class Prefs(context: Context) {
         const val KEY_STATS_DAYS = "stats_days"
         const val KEY_STATS_WORDS = "stats_words"
         const val KEY_TYPO_EXCEPTIONS = "typo_exception_words"
+        const val KEY_BLOCKED_APPS = "blocked_apps"
         const val KEY_EXCLUDE_TOUCH_KEYBOARD = "exclude_touch_keyboard"
         const val KEY_KEYBOARD_CONNECT_NOTIFY = "keyboard_connect_notify"
         const val KEY_DIAGNOSTIC_PAUSED_BY_TOUCH_EXCLUDE = "diagnostic_paused_by_touch_exclude"

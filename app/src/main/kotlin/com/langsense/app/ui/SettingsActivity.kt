@@ -30,7 +30,9 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import com.langsense.app.R
+import com.langsense.app.overlay.FlashOverlayView
 import com.langsense.app.util.ColorMath
 import com.langsense.app.util.ImeLocaleParser
 import com.langsense.app.util.InputStats
@@ -489,7 +491,7 @@ class SettingsActivity : AppCompatActivity() {
                 // 화면 키보드를 내린다 — 1단 화면에선 키보드가 상세의 절반을 가려 찾아간 줄이 안 보였다.
                 (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
                     ?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
-                showGroup(item.group); revealAnchor(item.anchors)
+                showGroup(item.group); revealAnchor(item.group, item.anchors)
             }
         }
         row.addView(TextView(this).apply {
@@ -549,15 +551,12 @@ class SettingsActivity : AppCompatActivity() {
      * 검색 결과로 들어온 설정 줄을 찾아 보이게 스크롤하고 잠깐 강조한다. [anchors] 는 그 줄에 보이는
      * 문구 후보(앞에서부터 첫 번째로 찾은 것). 못 찾으면 그룹 맨 위에 그대로 둔다.
      */
-    private fun revealAnchor(anchors: List<String>, tries: Int = 0) {
-        detailScroll.postDelayed({
-            // 1단 화면은 목록이 빠지는 효과가 끝난 뒤에야 상세가 보이고 배치된다 — 그 전엔 줄 위치가 전부 0이라 맨 위로만 갔다.
-            // 한계: 16ms 간격 최대 30번(약 0.5초)만 기다린다 — 확장: 전환 효과가 길어지면 늘릴 것.
-            if ((detailScroll.visibility != View.VISIBLE || detailScroll.alpha < 1f) && tries < 30) {
-                revealAnchor(anchors, tries + 1)
-                return@postDelayed
-            }
-            val target = anchors.firstNotNullOfOrNull { findTextView(detailContainer, it) } ?: return@postDelayed
+    private fun revealAnchor(group: String, anchors: List<String>) {
+        // 방금 새로 그린 상세가 실제로 배치되는 순간 한 번 — 1단은 목록이 빠지는 효과가 끝나 상세가 보여야 배치되므로,
+        // 효과 길이·애니메이션 배율과 무관하게 줄 위치가 확정된 뒤에 스크롤한다(시간을 재며 기다리지 않는다).
+        detailContainer.doOnLayout {
+            if (currentGroup != group) return@doOnLayout // 그 사이 다른 그룹으로 갔다
+            val target = anchors.firstNotNullOfOrNull { findTextView(detailContainer, it) } ?: return@doOnLayout
             // 라벨 자체보다 그 설정 줄(라벨의 부모 줄)을 강조해야 스위치·슬라이더까지 한눈에 들어온다.
             val row = (target.parent as? View)?.takeIf { it !== detailContainer } ?: target
             var y = 0
@@ -582,7 +581,7 @@ class SettingsActivity : AppCompatActivity() {
                 })
                 start()
             }
-        }, if (tries == 0) 0L else 16L)
+        }
     }
 
     /** [root] 아래에서 글자가 정확히 [text] 인 첫 TextView(보이는 것만). */
@@ -828,6 +827,11 @@ class SettingsActivity : AppCompatActivity() {
                     prefs.flashAutoSwitch = it; markSaved()
                 })
                 addView(descRow(getString(R.string.settings_flash_auto_switch_desc)))
+                addView(LinearLayout(this@SettingsActivity).apply {
+                    listOf(ImeLocaleParser.KO to R.string.settings_lang_ko, ImeLocaleParser.EN to R.string.settings_lang_en).forEach { (lang, res) ->
+                        addView(linkButton(getString(R.string.settings_flash_preview, getString(res))) { previewFlash(lang) })
+                    }
+                })
             })
             c.addView(sectionCard(getString(R.string.settings_languages)).apply {
                 addView(descRow(getString(R.string.settings_languages_desc)))
@@ -972,7 +976,7 @@ class SettingsActivity : AppCompatActivity() {
             R.drawable.ic_grp_keyboard, null,
             summary = {
                 getString(R.string.settings_group_keyboard_summary,
-                    onOff(prefs.excludeTouchKeyboard), onOff(prefs.keyboardConnectNotify))
+                    onOff(prefs.excludeTouchKeyboard), onOff(prefs.keyboardConnectNotify), prefs.blockedApps.size)
             }
         ) { c ->
             c.addView(sectionCard(getString(R.string.settings_exclude_touch_kb)).apply {
@@ -985,6 +989,19 @@ class SettingsActivity : AppCompatActivity() {
                 addView(descRow(getString(R.string.settings_keyboard_connect_notify_desc)))
                 addView(switchRow(getString(R.string.settings_keyboard_connect_notify), prefs.keyboardConnectNotify) {
                     prefs.keyboardConnectNotify = it; markSaved(); refreshRailSummaries()
+                })
+            })
+            c.addView(sectionCard(getString(R.string.settings_blocked_apps)).apply {
+                addView(descRow(getString(R.string.settings_blocked_apps_desc)))
+                val list = statsText()
+                fun show() {
+                    list.text = prefs.blockedApps.map { appLabel(it) }.sorted().joinToString(", ")
+                        .ifEmpty { getString(R.string.settings_blocked_apps_none) }
+                }
+                show()
+                addView(list)
+                addView(linkButton(getString(R.string.settings_blocked_apps_pick)) {
+                    pickBlockedApps { show(); markSaved(); refreshRailSummaries() }
                 })
             })
         },
@@ -1013,20 +1030,10 @@ class SettingsActivity : AppCompatActivity() {
                     prefs.typingSpeedEnabled = it; markSaved()
                 })
                 addView(descRow(getString(R.string.stats_typing_speed_desc)))
-                addView(TextView(this@SettingsActivity).apply {
-                    text = getString(R.string.stats_clear)
-                    textSize = 13f
-                    setTextColor(themeColor(R.attr.uiAccent))
-                    setTypeface(typeface, Typeface.BOLD)
-                    setPadding(0, dp(8), dp(4), dp(4))
-                    isClickable = true
-                    isFocusable = true
-                    background = rippleBoundedBackground()
-                    setOnClickListener {
-                        prefs.clearStats()
-                        refreshStats(); refreshRailSummaries()
-                        toastMsg(getString(R.string.stats_cleared))
-                    }
+                addView(linkButton(getString(R.string.stats_clear)) {
+                    prefs.clearStats()
+                    refreshStats(); refreshRailSummaries()
+                    toastMsg(getString(R.string.stats_cleared))
                 })
             })
             refreshStats()
@@ -1379,6 +1386,8 @@ class SettingsActivity : AppCompatActivity() {
                 "발광, 빛, 글로우, 후광, 선 색, 색, 컬러, 파랑, glow"),
             item(s(R.string.settings_radial_max_radius), path(menu, R.string.settings_radial), GROUP_MENU,
                 "선 길이, 반지름, 구석, 모서리, 메뉴 위치, 엉뚱한 곳, 멀리, 길게, radius"),
+            item(getString(R.string.settings_flash_preview, s(R.string.settings_lang_ko)), path(flash, R.string.settings_flash), GROUP_FLASH,
+                "미리 보기, 미리보기, 시험, 테스트, 재생, 깜박임 확인, preview"),
             item(s(R.string.settings_flash_auto_switch), path(flash, R.string.settings_flash), GROUP_FLASH,
                 "지문, 지문 인식, 생체 인증, 삼성 패스, 잠금 해제, 공유, 공유 창, 화면 전환, 자동 전환, 저절로 바뀜, 깜박임, fingerprint"),
             item(s(R.string.settings_radial_reduce_motion), path(menu, R.string.settings_radial), GROUP_MENU,
@@ -1403,6 +1412,8 @@ class SettingsActivity : AppCompatActivity() {
                 GROUP_KEYBOARD, "터치 키보드, 화면 키보드, 가상 키보드, 소프트 키보드, 제외, 외장 키보드만, 블루투스 키보드만, 끄기"),
             item(s(R.string.settings_keyboard_connect_notify), path(R.string.settings_group_keyboard), GROUP_KEYBOARD,
                 "블루투스, 연결, 끊김, 해제, 알림, 토스트, 배터리, 외장 키보드, bluetooth"),
+            item(s(R.string.settings_blocked_apps), path(R.string.settings_group_keyboard), GROUP_KEYBOARD,
+                "앱별, 특정 앱, 사용 금지, 차단, 제외, 끄기, 게임, 이 앱에서 안 뜨게, 예외 앱, block, exclude app"),
             // ── 전환 원인 진단 ──
             // ── 입력 통계 ──
             item(s(R.string.stats_overview), path(R.string.settings_group_stats), GROUP_STATS,
@@ -1653,6 +1664,54 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** 글자만 있는 강조색 버튼(카드 안 보조 동작). */
+    private fun linkButton(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(themeColor(R.attr.uiAccent))
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, dp(8), dp(16), dp(4))
+        isClickable = true
+        isFocusable = true
+        background = rippleBoundedBackground()
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * 플래시를 이 화면 위에서 한 번 재생한다(설정을 바꾼 뒤 한/영을 직접 바꿔 보지 않아도 되게).
+     * 한계: 실제 플래시는 다른 앱 위 창이라 시스템이 불투명도를 0.8 로 묶어 이 미리 보기보다 조금 옅다 — 확장: 서비스에 재생을 요청.
+     */
+    private var previewView: FlashOverlayView? = null
+
+    private fun previewFlash(lang: String) {
+        val root = window.decorView as ViewGroup
+        previewView?.let { root.removeView(it) } // 연타하면 앞 재생을 지우고 새로 — 겹쳐 그리지 않게
+        val v = FlashOverlayView(this).also { previewView = it }
+        root.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        v.play(prefs.flashColorArgb(lang), ImeLocaleParser.displayName(lang), prefs.flashDurationMs, prefs.flashCount) {
+            root.removeView(v)
+        }
+    }
+
+    /** 런처에 보이는 앱 목록에서 "이 앱에서는 끄기" 앱을 고른다. 목록에 없는(지워진) 앱도 이미 골라 둔 것이면 남긴다. */
+    private fun pickBlockedApps(onDone: () -> Unit) {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val chosen = prefs.blockedApps.toMutableSet()
+        // 조회 결과에 앱 정보가 들어 있다 — 앱마다 다시 묻지 않고(IPC) 이름을 바로 읽는다. 결과에 없는 골라 둔 앱만 따로 묻는다.
+        val labels = packageManager.queryIntentActivities(launcher, 0)
+            .associate { it.activityInfo.packageName to it.activityInfo.applicationInfo.loadLabel(packageManager).toString() }
+        val pkgs = (labels.keys + chosen).filter { it != packageName }
+            .map { it to (labels[it] ?: appLabel(it)) }.sortedBy { it.second }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.settings_blocked_apps)
+            .setMultiChoiceItems(pkgs.map { it.second }.toTypedArray(), pkgs.map { it.first in chosen }.toBooleanArray()) { _, i, on ->
+                if (on) chosen += pkgs[i].first else chosen -= pkgs[i].first
+            }
+            .setNegativeButton(R.string.settings_color_cancel, null)
+            .setPositiveButton(R.string.settings_color_apply) { _, _ -> prefs.blockedApps = chosen; onDone() }
+            .show()
     }
 
     private fun appLabel(pkg: String): String = runCatching {
@@ -2126,9 +2185,13 @@ class SettingsActivity : AppCompatActivity() {
     private fun typoExceptionEditor(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         val list = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+        var shown: List<String>? = null
         fun rebuild() {
-            list.removeAllViews()
+            // 설정값 하나가 바뀔 때마다 불린다 — 단어 목록이 그대로면 행(최대 200개)을 다시 만들지 않는다.
             val words = prefs.typoExceptionWords.sorted()
+            if (words == shown) return
+            shown = words
+            list.removeAllViews()
             if (words.isEmpty()) {
                 list.addView(TextView(this@SettingsActivity).apply {
                     text = getString(R.string.settings_replace_exceptions_empty)

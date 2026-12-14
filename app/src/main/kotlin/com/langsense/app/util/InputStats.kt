@@ -33,6 +33,8 @@ object InputStats {
         val ignored: Int = 0,
         val excepted: Int = 0,
         val lastDay: Long = 0,
+        /** 그 중 한/영 전환 직후 자동 제안을 무시한 횟수 — 그만 묻기는 이것만 본다(드래그 선택은 일부러 고른 것이라). */
+        val autoIgnored: Int = 0,
     ) {
         val total: Int get() = accepted + ignored + excepted
     }
@@ -126,20 +128,25 @@ object InputStats {
     fun wordKey(original: String): String = clean(original).lowercase()
 
     fun encodeWords(words: List<Word>): String = words.joinToString("\n") {
-        "${clean(it.original)}\t${clean(it.converted)}\t${it.accepted}\t${it.ignored}\t${it.excepted}\t${it.lastDay}"
+        "${clean(it.original)}\t${clean(it.converted)}\t${it.accepted}\t${it.ignored}\t${it.excepted}\t${it.lastDay}\t${it.autoIgnored}"
     }
 
     fun decodeWords(s: String?): List<Word> {
         if (s.isNullOrBlank()) return emptyList()
         return s.lineSequence().mapNotNull { line ->
             val p = line.split('\t')
-            if (p.size != 6 || p[0].isEmpty()) return@mapNotNull null
-            runCatching { Word(p[0], p[1], p[2].toInt(), p[3].toInt(), p[4].toInt(), p[5].toLong()) }.getOrNull()
+            // 6칸은 자동 제안·드래그를 가르기 전 기록 — 출처를 모르는 옛 무시 횟수는 그만 묻기에 쓰지 않는다(0).
+            if (p.size !in 6..7 || p[0].isEmpty()) return@mapNotNull null
+            runCatching {
+                Word(p[0], p[1], p[2].toInt(), p[3].toInt(), p[4].toInt(), p[5].toLong(), p.getOrNull(6)?.toInt() ?: 0)
+            }.getOrNull()
         }.toList()
     }
 
-    /** 칩 결과 하나를 단어별 집계에 더한다. 상한을 넘으면 횟수가 적고 오래된 것부터 버린다. */
-    fun recordWord(words: List<Word>, original: String, converted: String, outcome: Outcome, today: Long): List<Word> {
+    /** 칩 결과 하나를 단어별 집계에 더한다([auto] = 한/영 전환 직후 자동 제안). 상한을 넘으면 횟수가 적고 오래된 것부터 버린다. */
+    fun recordWord(
+        words: List<Word>, original: String, converted: String, outcome: Outcome, today: Long, auto: Boolean = false,
+    ): List<Word> {
         val key = wordKey(original)
         if (key.isEmpty()) return words
         val old = words.firstOrNull { wordKey(it.original) == key }
@@ -149,6 +156,7 @@ object InputStats {
             (old?.ignored ?: 0) + if (outcome == Outcome.IGNORED) 1 else 0,
             (old?.excepted ?: 0) + if (outcome == Outcome.EXCEPTED) 1 else 0,
             today,
+            (old?.autoIgnored ?: 0) + if (auto && outcome == Outcome.IGNORED) 1 else 0,
         )
         val rest = words.filter { wordKey(it.original) != key }
         val all = rest + updated
@@ -160,13 +168,13 @@ object InputStats {
     }
 
     /**
-     * 자동 제안(한/영 전환 직후)을 그만 띄울지 — [SUPPRESS_AFTER_IGNORED] 번 이상 무시했고 한 번도 눌러 교체한 적이 없을 때.
-     * 드래그로 직접 선택한 경우엔 쓰지 않는다(사용자가 일부러 고르는 것이라). 통계를 지우면 다시 묻는다.
+     * 자동 제안(한/영 전환 직후)을 그만 띄울지 — 자동 제안을 [SUPPRESS_AFTER_IGNORED] 번 이상 무시했고 한 번도 눌러 교체한
+     * 적이 없을 때. 드래그 선택을 무시한 것은 통계에만 세고 여기엔 안 쓴다(복사하려고 고른 것 등). 통계를 지우면 다시 묻는다.
      */
     fun shouldSuppress(words: List<Word>, original: String): Boolean {
         val key = wordKey(original)
         val w = words.firstOrNull { wordKey(it.original) == key } ?: return false
-        return w.accepted == 0 && w.ignored >= SUPPRESS_AFTER_IGNORED
+        return w.accepted == 0 && w.autoIgnored >= SUPPRESS_AFTER_IGNORED
     }
 
     /** 자주 나온 순(같으면 최근 순) 상위 [n]개. */
